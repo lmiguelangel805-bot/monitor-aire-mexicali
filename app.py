@@ -149,8 +149,7 @@ else:
 st.markdown("""
     <div style="position: fixed; bottom: 0; left: 0; width: 100%; background-color: #0E1117; padding: 10px; text-align: center; border-top: 1px solid #333;">
         <p style="margin: 0; color: #888; font-size: 0.8rem;">
-            Desarrollado por Miguel A. Lopez | Ingeniero de Desarrollo software | 
+            Desarrollado por Miguel A. Lopez 
         
-        </p>
-    </div>
+    
     """, unsafe_allow_html=True)
