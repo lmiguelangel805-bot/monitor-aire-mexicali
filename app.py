@@ -14,13 +14,13 @@ st.set_page_config(page_title="Monitor Aire Mexicali", layout="wide")
 def cargar_datos_purpleair():
     # Validación de secretos
     if "purpleair" not in st.secrets:
-        st.error("❌ Falta secrets.toml")
+        st.error("❌ Falta configurar el secreto 'purpleair' en Streamlit Cloud.")
         return pd.DataFrame()
     
     api_key = st.secrets["purpleair"]["api_key"]
+    # Pedimos datos históricos
     campos = "name,latitude,longitude,last_seen,pm2.5_atm,pm2.5_10minute,pm2.5_30minute,pm2.5_60minute"
     
-    # URL y Parámetros
     url = "https://api.purpleair.com/v1/sensors"
     headers = {"X-API-Key": api_key}
     params = {
@@ -31,6 +31,10 @@ def cargar_datos_purpleair():
     
     try:
         response = requests.get(url, headers=headers, params=params, timeout=10)
+        # Si falla, retornamos vacío sin romper la app
+        if response.status_code != 200:
+            return pd.DataFrame()
+
         data = response.json()
         df = pd.DataFrame(data['data'], columns=data['fields'])
         
@@ -41,6 +45,13 @@ def cargar_datos_purpleair():
             (df['pm2.5_atm'] > 0) &
             (df['pm2.5_atm'] < 1000) 
         ].copy()
+        
+        # --- CORRECCIÓN CLAVE: Rellenar datos vacíos ---
+        # Si un sensor no tiene dato histórico, asumimos 0 o el valor actual para no romper la media
+        cols_historia = ['pm2.5_10minute', 'pm2.5_30minute', 'pm2.5_60minute']
+        for col in cols_historia:
+            if col in df_limpio.columns:
+                df_limpio[col] = df_limpio[col].fillna(df_limpio['pm2.5_atm'])
         
         return df_limpio
     except Exception:
@@ -53,21 +64,20 @@ def obtener_color_aqi(pm25):
     elif pm25 <= 150.4: return '#ff0000' # Rojo
     else: return '#8f3f97'               # Morado
 
-# --- 3. FRONTEND (DISEÑO POR CONTENEDORES) ---
+# --- 3. FRONTEND ---
 
-# Título
 st.title("🛡️ Calidad del Aire - Mexicali & Calexico")
 
-# Cargamos datos
 df = cargar_datos_purpleair()
 
 if not df.empty:
     
-    # --- CONTENEDOR 1: KPIs (Arriba) ---
+    # --- CONTENEDOR 1: KPIs ---
     with st.container():
         promedio = df['pm2.5_atm'].mean()
-        anterior = df['pm2.5_60minute'].mean()
-        delta = promedio - anterior
+        # Protección contra columnas faltantes
+        val_anterior = df['pm2.5_60minute'].mean() if 'pm2.5_60minute' in df.columns else promedio
+        delta = promedio - val_anterior
         
         col1, col2, col3, col4 = st.columns(4)
         col1.metric("Sensores", len(df))
@@ -77,10 +87,9 @@ if not df.empty:
         elif promedio < 35: col4.warning("Calidad: REGULAR 🟡")
         else: col4.error("Calidad: MALA 🔴")
 
-    st.write("---") # Línea divisoria visual
+    st.write("---")
 
-    # --- CONTENEDOR 2: MAPA (En medio) ---
-    # Este bloque es EXCLUSIVO para el mapa
+    # --- CONTENEDOR 2: MAPA ---
     with st.container():
         col_mapa, col_filtros = st.columns([3, 1])
         
@@ -93,21 +102,16 @@ if not df.empty:
                 st.rerun()
 
         with col_mapa:
-            # Mapa Base
             m = folium.Map(location=[32.64, -115.45], zoom_start=12, tiles='CartoDB positron')
             
-            # Capa Calor
             if ver_calor:
                 heat_data = []
                 for _, row in df.iterrows():
                     peso = min(row['pm2.5_atm'] / 150, 1.0)
                     heat_data.append([row['latitude'], row['longitude'], peso])
-                
-                # Gradiente corregido
                 gradiente = {0.0: '#00e400', 0.2: '#ffff00', 0.5: '#ff7e00', 0.8: '#ff0000', 1.0: '#8f3f97'}
                 HeatMap(heat_data, radius=25, blur=20, gradient=gradiente).add_to(m)
 
-            # Capa Puntos
             if ver_puntos:
                 for _, row in df.iterrows():
                     folium.CircleMarker(
@@ -117,27 +121,27 @@ if not df.empty:
                         tooltip=f"{row['name']}: {row['pm2.5_atm']}"
                     ).add_to(m)
 
-            # RENDERIZADO DEL MAPA
             st_folium(m, height=500, use_container_width=True)
 
-    st.write("---") # Otra línea divisoria para empujar la gráfica abajo
+    st.write("---")
 
-    # --- CONTENEDOR 3: GRÁFICA (Abajo) ---
+    # --- CONTENEDOR 3: GRÁFICA BLINDADA ---
     with st.container():
         st.subheader("📈 Tendencia Histórica (Última Hora)")
         
+        # CORRECCIÓN: Usamos números para el eje X (-60, -30...)
+        # Esto garantiza que la gráfica se dibuje correctamente
+        val_60 = df['pm2.5_60minute'].mean() if 'pm2.5_60minute' in df.columns else 0
+        val_30 = df['pm2.5_30minute'].mean() if 'pm2.5_30minute' in df.columns else 0
+        val_10 = df['pm2.5_10minute'].mean() if 'pm2.5_10minute' in df.columns else 0
+        val_now = df['pm2.5_atm'].mean()
+
         chart_data = pd.DataFrame({
-            'Minutos': ['Hace 60 min', 'Hace 30 min', 'Hace 10 min', 'Ahora'],
-            'Nivel PM2.5': [
-                df['pm2.5_60minute'].mean(),
-                df['pm2.5_30minute'].mean(),
-                df['pm2.5_10minute'].mean(),
-                df['pm2.5_atm'].mean()
-            ]
+            'Minutos': [-60, -30, -10, 0],  # Números enteros, no texto
+            'Nivel PM2.5': [val_60, val_30, val_10, val_now]
         }).set_index('Minutos')
         
-        # Gráfica Roja abajo de todo
         st.area_chart(chart_data, color="#ff4b4b", height=300)
 
 else:
-    st.warning("⚠️ No hay datos.")
+    st.warning("⚠️ Esperando datos...")
